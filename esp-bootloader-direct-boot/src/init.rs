@@ -176,8 +176,30 @@ fn switch_to_dcdc() {
 /// esp-hal's flash driver writes without clearing the write protection bits of the flash chip.
 ///
 /// See <https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/bootloader_support/bootloader_flash/src/bootloader_flash.c#L716>.
+///
+/// The ROM function always writes the non-volatile status register. With deep sleep this runs at
+/// every wake-up and would wear the register out, so on the ESP32-H2 it only runs if a block
+/// protection bit (BP0 to BP3) is set.
 #[inline(always)]
 fn unlock_flash() {
+    #[cfg(esp32h2)]
+    {
+        const BLOCK_PROTECTION: u32 = 0b1111 << 2;
+        unsafe extern "C" {
+            static rom_spiflash_legacy_data: *mut u32;
+            // Also waits until the flash chip is not busy.
+            fn esp_rom_spiflash_read_status(chip: *mut u32, status: *mut u32) -> i32;
+        }
+        let mut status = 0;
+        let result =
+            unsafe { esp_rom_spiflash_read_status(rom_spiflash_legacy_data, &raw mut status) };
+        if result == esp_rom_sys::rom::spiflash::ESP_ROM_SPIFLASH_RESULT_OK
+            && status & BLOCK_PROTECTION == 0
+        {
+            return;
+        }
+    }
+
     let result = unsafe { esp_rom_sys::rom::spiflash::esp_rom_spiflash_unlock() };
     debug_assert_eq!(
         result,
